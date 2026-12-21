@@ -1,485 +1,318 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BioLedger — Role-Based Carbon & E-Waste Portal</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <style>
-    :root {
-      --bg: #F6F9F5; --surface: #FFFFFF; --sage: #3D6B4C; --sage-light: #E8F2EA;
-      --text: #1F2D24; --muted: #5F7366; --border: #DCE6DE; --amber: #D98A2B; --danger: #B8423E;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
-    body { background: var(--bg); color: var(--text); min-height: 100vh; }
+import os
+from datetime import datetime, timezone, timedelta
+from flask import Flask, render_template, request, jsonify, session
+from werkzeug.security import generate_password_hash, check_password_hash
+from supabase import create_client, Client
+from dotenv import load_dotenv
 
-    /* AUTH SCREEN */
-    .auth-wrap {
-      min-height: 100vh; display: grid; place-items: center; padding: 1.5rem;
-    }
-    .auth-card {
-      width: 100%; max-width: 420px; background: var(--surface);
-      border: 1px solid var(--border); border-radius: 16px; padding: 2rem;
-      box-shadow: 0 10px 30px rgba(31,45,36,0.06);
-    }
-    .auth-logo { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 1.2rem; }
-    .brand-icon {
-      width: 40px; height: 40px; border-radius: 10px; background: var(--sage);
-      color: #fff; display: grid; place-items: center; font-size: 1.2rem;
-    }
-    .auth-tabs { display: flex; gap: 0.5rem; margin-bottom: 1.2rem; }
-    .auth-tabs button {
-      flex: 1; padding: 0.55rem; border-radius: 8px; border: 1px solid var(--border);
-      background: #fff; cursor: pointer; font-weight: 600; font-size: 0.85rem;
-    }
-    .auth-tabs button.active { background: var(--sage); color: #fff; border-color: var(--sage); }
+load_dotenv()
 
-    /* MAIN APP */
-    header {
-      background: var(--surface); border-bottom: 1px solid var(--border);
-      padding: 0.9rem 1.8rem; display: flex; justify-content: space-between;
-      align-items: center; flex-wrap: wrap; gap: 0.8rem;
-    }
-    nav { display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center; }
-    nav button {
-      background: transparent; border: 1px solid var(--border); color: var(--text);
-      padding: 0.45rem 0.9rem; border-radius: 8px; cursor: pointer; font-weight: 500; font-size: 0.85rem;
-    }
-    nav button.active, nav button:hover { background: var(--sage); color: #fff; border-color: var(--sage); }
-    .logout-btn { border-color: #E8C5C4 !important; color: var(--danger) !important; }
-    .logout-btn:hover { background: var(--danger) !important; color: #fff !important; }
+app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "bioledger-eco-secret-key-2026")
 
-    main { max-width: 1120px; margin: 1.6rem auto; padding: 0 1.2rem; }
-    .tab { display: none; }
-    .tab.active { display: block; }
-    .hidden { display: none !important; }
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; margin-bottom: 1.4rem; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.25rem; }
-    .kpi-label { font-size: 0.8rem; color: var(--muted); font-weight: 500; }
-    .kpi-val { font-size: 1.75rem; font-weight: 700; color: var(--sage); margin-top: 0.3rem; }
+supabase: Client | None = None
+if SUPABASE_URL and SUPABASE_KEY:
+    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
-    @media (max-width: 820px) { .grid-2 { grid-template-columns: 1fr; } }
 
-    h2 { font-size: 1.05rem; margin-bottom: 0.9rem; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-    th, td { text-align: left; padding: 0.65rem 0.5rem; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; }
+def seed_default_users():
+    if supabase is None:
+        return
+    try:
+        existing = supabase.table("app_users").select("username").execute().data
+        usernames = {u["username"] for u in existing}
+        if "admin" not in usernames:
+            supabase.table("app_users").insert({
+                "full_name": "Sustainability Admin",
+                "username": "admin",
+                "password_hash": generate_password_hash("admin123"),
+                "role": "admin",
+            }).execute()
+        if "student" not in usernames:
+            supabase.table("app_users").insert({
+                "full_name": "Campus User",
+                "username": "student",
+                "password_hash": generate_password_hash("student123"),
+                "role": "user",
+            }).execute()
+    except Exception:
+        pass
 
-    .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; background: var(--sage-light); color: var(--sage); }
-    .badge.warn { background: #FDF3E3; color: var(--amber); }
-    .badge.err { background: #FCEAEA; color: var(--danger); }
 
-    form { display: grid; gap: 0.75rem; }
-    label { font-size: 0.8rem; font-weight: 600; color: var(--muted); display: block; margin-bottom: 0.2rem; }
-    input, select, textarea { width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--border); border-radius: 8px; font-size: 0.88rem; }
-    .btn { background: var(--sage); color: #fff; border: none; padding: 0.6rem 1rem; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.85rem; }
-    .btn-sm { padding: 0.35rem 0.65rem; font-size: 0.78rem; border-radius: 6px; border: none; cursor: pointer; font-weight: 600; }
-    .btn-approve { background: var(--sage); color: #fff; }
-    .btn-reject { background: var(--danger); color: #fff; margin-left: 0.3rem; }
+seed_default_users()
 
-    .demo-box { margin-top: 1.1rem; padding: 0.75rem; background: var(--sage-light); border-radius: 8px; font-size: 0.78rem; color: var(--text); line-height: 1.5; }
-    .toast { position: fixed; bottom: 1.2rem; right: 1.2rem; background: var(--sage); color: #fff; padding: 0.75rem 1.1rem; border-radius: 10px; font-size: 0.85rem; display: none; z-index: 999; }
-    .toast.err { background: var(--danger); }
-  </style>
-</head>
-<body>
 
-  <!-- LOGIN / REGISTER SCREEN -->
-  <div id="authScreen" class="auth-wrap">
-    <div class="auth-card">
-      <div class="auth-logo">
-        <div class="brand-icon">🌱</div>
-        <div>
-          <h1 style="font-size:1.3rem; color:var(--sage);">BioLedger</h1>
-          <p style="font-size:0.78rem; color:var(--muted);">Campus Carbon & E-Waste Portal</p>
-        </div>
-      </div>
+def require_db():
+    if supabase is None:
+        return jsonify({"error": "Supabase credentials missing in Render Environment Variables."}), 500
+    return None
 
-      <div class="auth-tabs">
-        <button id="tabLoginBtn" class="active" onclick="toggleAuth('login')">Sign In</button>
-        <button id="tabRegBtn" onclick="toggleAuth('register')">New User Sign Up</button>
-      </div>
 
-      <form id="loginForm">
-        <div><label>Username</label><input id="l_user" placeholder="e.g. student or admin" required /></div>
-        <div><label>Password</label><input id="l_pass" type="password" placeholder="Enter password" required /></div>
-        <button type="submit" class="btn">Log In to BioLedger</button>
-      </form>
+def require_login():
+    if "user" not in session:
+        return jsonify({"error": "Please log in first."}), 401
+    return None
 
-      <form id="registerForm" class="hidden">
-        <div><label>Full Name</label><input id="r_name" placeholder="e.g. Ayesha Khan" required /></div>
-        <div><label>Username</label><input id="r_user" placeholder="Choose a username" required /></div>
-        <div><label>Password</label><input id="r_pass" type="password" placeholder="Min 4 characters" required /></div>
-        <button type="submit" class="btn">Create User Account</button>
-      </form>
 
-      <div class="demo-box">
-        <strong>Default Accounts:</strong><br/>
-        • <strong>Admin:</strong> <code>admin</code> / <code>admin123</code><br/>
-        • <strong>User:</strong> <code>student</code> / <code>student123</code>
-      </div>
-    </div>
-  </div>
+def require_admin():
+    if "user" not in session or session["user"].get("role") != "admin":
+        return jsonify({"error": "Admin privileges required."}), 403
+    return None
 
-  <!-- MAIN PORTAL (SHOWN AFTER LOGIN) -->
-  <div id="appScreen" class="hidden">
-    <header>
-      <div style="display:flex; align-items:center; gap:0.7rem;">
-        <div class="brand-icon">🌱</div>
-        <div>
-          <h1 style="font-size:1.15rem; color:var(--sage);">BioLedger</h1>
-          <p style="font-size:0.76rem; color:var(--muted);" id="userWelcome"></p>
-        </div>
-      </div>
-      <nav>
-        <button class="active" onclick="showTab('dashboard', this)">Dashboard</button>
-        <button onclick="showTab('reports', this)" id="navReportsBtn">Submit Report</button>
-        <button class="admin-only hidden" onclick="showTab('adminControl', this)">Admin Controls</button>
-        <button class="admin-only hidden" onclick="showTab('timetravel', this)">Time-Travel Audit</button>
-        <button class="logout-btn" onclick="logout()">Logout</button>
-      </nav>
-    </header>
 
-    <main>
-      <!-- TAB 1: DASHBOARD -->
-      <section id="dashboard" class="tab active">
-        <div class="kpi-grid">
-          <div class="card"><div class="kpi-label">Total CO₂ Saved</div><div class="kpi-val" id="kpi-co2">0 kg</div></div>
-          <div class="card"><div class="kpi-label">E-Waste Diverted</div><div class="kpi-val" id="kpi-ewaste">0 kg</div></div>
-          <div class="card"><div class="kpi-label">Equivalent Trees</div><div class="kpi-val" id="kpi-trees">0</div></div>
-          <div class="card"><div class="kpi-label">Pending Reports</div><div class="kpi-val" id="kpi-pending">0</div></div>
-        </div>
-        <div class="grid-2">
-          <div class="card">
-            <h2>Department Green Score (Materialized View)</h2>
-            <canvas id="deptChart" height="190"></canvas>
-          </div>
-          <div class="card">
-            <h2>Sustainability Leaderboard</h2>
-            <table>
-              <thead><tr><th>Department</th><th>Assets</th><th>E-Waste</th><th>CO₂ Saved</th></tr></thead>
-              <tbody id="leaderboard-body"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+def close_and_insert_lifecycle(asset_id: int, status: str, notes: str, start_date: str | None = None):
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_utc.strftime("%Y-%m-%d")
 
-      <!-- TAB 2: USER DATA ENTRY & ADMIN APPROVALS -->
-      <section id="reports" class="tab">
-        <div class="grid-2">
-          <div class="card">
-            <h2>Submit Repair / E-Waste Report</h2>
-            <form id="requestForm">
-              <div><label>Select Campus Asset</label><select id="req_asset"></select></div>
-              <div>
-                <label>Recommended Action</label>
-                <select id="req_action">
-                  <option value="REPAIRED_REUSED">Repair & Reuse (Saves 70% CO₂)</option>
-                  <option value="E_WASTE_RECYCLED">Send to Certified E-Waste Recycling (Saves 30% CO₂)</option>
-                  <option value="UNDER_REPAIR">Mark Under Repair</option>
-                </select>
-              </div>
-              <div><label>Issue / Reason</label><textarea id="req_reason" rows="3" placeholder="Describe the condition of the device..." required></textarea></div>
-              <button type="submit" class="btn">Submit Report to Admin</button>
-            </form>
-          </div>
+    if not start_date or start_date == today_str:
+        new_start_dt = now_utc
+    else:
+        new_start_dt = datetime.fromisoformat(f"{start_date}T00:00:00+05:30").astimezone(timezone.utc)
 
-          <div class="card">
-            <h2 id="reqTableTitle">Submitted Reports</h2>
-            <table>
-              <thead><tr><th>Asset</th><th>Action</th><th>By</th><th>Status / Control</th></tr></thead>
-              <tbody id="requests-body"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+    existing = (
+        supabase.table("asset_lifecycle_temporal")
+        .select("event_id, valid_period")
+        .eq("asset_id", asset_id)
+        .execute()
+        .data
+    )
+    for row in existing:
+        vp = row.get("valid_period", "")
+        if vp.endswith(",)") or vp.endswith(",infinity)"):
+            lower_str = vp.split(",")[0].lstrip("[").strip('"')
+            lower_dt = datetime.fromisoformat(lower_str.replace(" ", "T"))
+            if new_start_dt <= lower_dt:
+                new_start_dt = lower_dt + timedelta(seconds=1)
+            supabase.table("asset_lifecycle_temporal").update({
+                "valid_period": f"[{lower_dt.isoformat()},{new_start_dt.isoformat()})"
+            }).eq("event_id", row["event_id"]).execute()
 
-      <!-- TAB 3: ADMIN CONTROLS (ADMIN ONLY) -->
-      <section id="adminControl" class="tab">
-        <div class="grid-2">
-          <div class="card">
-            <h2>Register New Campus Asset</h2>
-            <form id="assetForm">
-              <div><label>Asset Tag</label><input id="a_tag" placeholder="e.g. CSE-PC-108" required /></div>
-              <div><label>Asset Name</label><input id="a_name" placeholder="e.g. Dell Latitude 5420" required /></div>
-              <div><label>Category</label><input id="a_cat" placeholder="e.g. Laptop / Lab PC" required /></div>
-              <div><label>Weight (kg)</label><input id="a_weight" type="number" step="0.01" required /></div>
-              <div><label>Embodied Carbon (kg CO₂e)</label><input id="a_carbon" type="number" step="0.01" required /></div>
-              <div><label>Department</label><select id="a_dept"></select></div>
-              <button type="submit" class="btn">Add Asset</button>
-            </form>
-          </div>
+    supabase.table("asset_lifecycle_temporal").insert({
+        "asset_id": asset_id,
+        "status": status,
+        "valid_period": f"[{new_start_dt.isoformat()},infinity)",
+        "notes": notes,
+        "recorded_by": session["user"]["username"],
+    }).execute()
+    supabase.rpc("refresh_green_score", {}).execute()
 
-          <div class="card">
-            <h2>Direct Lifecycle Override (Fires Trigger)</h2>
-            <form id="lifecycleForm">
-              <div><label>Select Asset</label><select id="l_asset"></select></div>
-              <div>
-                <label>New Status</label>
-                <select id="l_status">
-                  <option value="REPAIRED_REUSED">REPAIRED_REUSED</option>
-                  <option value="E_WASTE_RECYCLED">E_WASTE_RECYCLED</option>
-                  <option value="UNDER_REPAIR">UNDER_REPAIR</option>
-                  <option value="DISPOSED">DISPOSED</option>
-                </select>
-              </div>
-              <div><label>Effective Date</label><input id="l_date" type="date" required /></div>
-              <div><label>Admin Notes</label><textarea id="l_notes" rows="2"></textarea></div>
-              <button type="submit" class="btn">Update Lifecycle</button>
-            </form>
-          </div>
-        </div>
-      </section>
 
-      <!-- TAB 4: TIME-TRAVEL AUDIT (ADMIN ONLY) -->
-      <section id="timetravel" class="tab">
-        <div class="card">
-          <h2>Bitemporal "As-Of" Audit</h2>
-          <p style="font-size:0.84rem; color:var(--muted); margin-bottom:1rem;">
-            Pick any date to query PostgreSQL <code>tstzrange @> target_timestamp</code> and inspect historical asset states.
-          </p>
-          <div style="display:flex; gap:0.75rem; max-width:420px; margin-bottom:1.2rem;">
-            <input type="date" id="tt-date" />
-            <button class="btn" onclick="runTimeTravel()">Rewind DB</button>
-          </div>
-          <table>
-            <thead><tr><th>Tag</th><th>Asset</th><th>Department</th><th>Status</th><th>Notes</th></tr></thead>
-            <tbody id="tt-body"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-  </div>
+@app.route("/")
+def index():
+    return render_template("index.html", db_connected=(supabase is not None))
 
-  <div class="toast" id="toast"></div>
 
-  <script>
-    let currentUser = null;
-    let chartInstance = null;
+@app.route("/api/me", methods=["GET"])
+def me():
+    return jsonify({"user": session.get("user")})
 
-    function notify(msg, isErr = false) {
-      const t = document.getElementById('toast');
-      t.textContent = msg;
-      t.className = isErr ? 'toast err' : 'toast';
-      t.style.display = 'block';
-      setTimeout(() => t.style.display = 'none', 3500);
-    }
 
-    function toggleAuth(mode) {
-      document.getElementById('loginForm').classList.toggle('hidden', mode !== 'login');
-      document.getElementById('registerForm').classList.toggle('hidden', mode !== 'register');
-      document.getElementById('tabLoginBtn').classList.toggle('active', mode === 'login');
-      document.getElementById('tabRegBtn').classList.toggle('active', mode === 'register');
-    }
+@app.route("/api/register", methods=["POST"])
+def register():
+    err = require_db()
+    if err:
+        return err
+    data = request.get_json() or {}
+    full_name = data.get("full_name", "").strip()
+    username = data.get("username", "").strip().lower()
+    password = data.get("password", "").strip()
+    if not full_name or not username or len(password) < 4:
+        return jsonify({"error": "Provide full name, username, and a password (min 4 chars)."}), 400
+    try:
+        supabase.table("app_users").insert({
+            "full_name": full_name,
+            "username": username,
+            "password_hash": generate_password_hash(password),
+            "role": "user",
+        }).execute()
+        return jsonify({"message": "Account created! You can now log in."}), 201
+    except Exception:
+        return jsonify({"error": "Username already taken."}), 400
 
-    function showTab(id, btn) {
-      document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
-      document.querySelectorAll('nav button').forEach(el => el.classList.remove('active'));
-      document.getElementById(id).classList.add('active');
-      if (btn) btn.classList.add('active');
-    }
 
-    async function initApp(user) {
-      currentUser = user;
-      document.getElementById('authScreen').classList.add('hidden');
-      document.getElementById('appScreen').classList.remove('hidden');
-      document.getElementById('userWelcome').textContent = `${user.full_name} (${user.role.toUpperCase()})`;
-
-      const isAdmin = user.role === 'admin';
-      document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !isAdmin));
-      document.getElementById('navReportsBtn').textContent = isAdmin ? 'Approvals & Reports' : 'Submit Report';
-      document.getElementById('reqTableTitle').textContent = isAdmin ? 'All User Reports (Admin Approval Queue)' : 'My Submitted Reports';
-
-      const today = new Date().toISOString().split('T')[0];
-      document.getElementById('l_date').value = today;
-      document.getElementById('tt-date').value = today;
-
-      await Promise.all([loadDashboard(), loadAssetsAndDepts(), loadRequests()]);
-      if (isAdmin) runTimeTravel();
-    }
-
-    async function loadDashboard() {
-      const res = await fetch('/api/dashboard');
-      const data = await res.json();
-      if (!res.ok) return notify(data.error, true);
-      document.getElementById('kpi-co2').textContent = `${data.total_co2_saved_kg} kg`;
-      document.getElementById('kpi-ewaste').textContent = `${data.total_ewaste_diverted_kg} kg`;
-      document.getElementById('kpi-trees').textContent = data.trees_equivalent;
-      document.getElementById('kpi-pending').textContent = data.pending_requests;
-
-      document.getElementById('leaderboard-body').innerHTML = data.leaderboard.map(r => `
-        <tr><td><strong>${r.dept_name}</strong></td><td>${r.total_assets}</td><td>${r.total_ewaste_diverted_kg} kg</td><td><span class="badge">${r.total_co2_saved_kg} kg</span></td></tr>
-      `).join('');
-
-      const ctx = document.getElementById('deptChart').getContext('2d');
-      if (chartInstance) chartInstance.destroy();
-      chartInstance = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels: data.leaderboard.map(r => r.dept_name),
-          datasets: [{ label: 'CO₂ Saved (kg)', data: data.leaderboard.map(r => r.total_co2_saved_kg), backgroundColor: '#3D6B4C', borderRadius: 6 }]
-        },
-        options: { responsive: true, plugins: { legend: { display: false } } }
-      });
-    }
-
-    async function loadAssetsAndDepts() {
-      const [dRes, aRes] = await Promise.all([fetch('/api/departments'), fetch('/api/assets')]);
-      const depts = await dRes.json();
-      const assets = await aRes.json();
-      if (Array.isArray(depts)) {
-        document.getElementById('a_dept').innerHTML = depts.map(d => `<option value="${d.dept_id}">${d.dept_name}</option>`).join('');
-      }
-      if (Array.isArray(assets)) {
-        const opts = assets.map(a => `<option value="${a.asset_id}">${a.asset_tag} — ${a.asset_name}</option>`).join('');
-        document.getElementById('req_asset').innerHTML = opts;
-        document.getElementById('l_asset').innerHTML = opts;
-      }
-    }
-
-    async function loadRequests() {
-      const res = await fetch('/api/requests');
-      const rows = await res.json();
-      const body = document.getElementById('requests-body');
-      if (!Array.isArray(rows) || !rows.length) {
-        body.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">No reports submitted yet.</td></tr>';
-        return;
-      }
-      body.innerHTML = rows.map(r => {
-        let control = `<span class="badge ${r.approval_status === 'PENDING' ? 'warn' : r.approval_status === 'REJECTED' ? 'err' : ''}">${r.approval_status}</span>`;
-        if (currentUser.role === 'admin' && r.approval_status === 'PENDING') {
-          control = `
-            <button class="btn-sm btn-approve" onclick="decideReq(${r.request_id}, 'APPROVED')">Approve</button>
-            <button class="btn-sm btn-reject" onclick="decideReq(${r.request_id}, 'REJECTED')">Reject</button>`;
+@app.route("/api/login", methods=["POST"])
+def login():
+    err = require_db()
+    if err:
+        return err
+    seed_default_users()
+    data = request.get_json() or {}
+    username = data.get("username", "").strip().lower()
+    password = data.get("password", "").strip()
+    try:
+        res = supabase.table("app_users").select("*").eq("username", username).execute()
+        if not res.data or not check_password_hash(res.data[0]["password_hash"], password):
+            return jsonify({"error": "Invalid username or password."}), 401
+        user = res.data[0]
+        session["user"] = {
+            "username": user["username"],
+            "full_name": user["full_name"],
+            "role": user["role"],
         }
-        return `<tr>
-          <td><strong>${r.assets ? r.assets.asset_tag : r.asset_id}</strong><br/><span style="font-size:0.75rem;color:var(--muted);">${r.reason}</span></td>
-          <td>${r.requested_action}</td>
-          <td>${r.submitted_by}</td>
-          <td>${control}</td>
-        </tr>`;
-      }).join('');
-    }
+        return jsonify({"message": f"Welcome, {user['full_name']}!", "user": session["user"]})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-    async function decideReq(id, decision) {
-      const res = await fetch(`/api/admin/requests/${id}/${decision}`, { method: 'POST' });
-      const out = await res.json();
-      if (!res.ok) return notify(out.error, true);
-      notify(out.message);
-      loadRequests();
-      loadDashboard();
-    }
 
-    async function runTimeTravel() {
-      const date = document.getElementById('tt-date').value;
-      const res = await fetch(`/api/time-travel?date=${date}`);
-      const data = await res.json();
-      if (!res.ok) return;
-      const body = document.getElementById('tt-body');
-      if (!data.records.length) {
-        body.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No assets active on this date.</td></tr>';
-        return;
-      }
-      body.innerHTML = data.records.map(r => `
-        <tr><td><strong>${r.asset_tag}</strong></td><td>${r.asset_name}</td><td>${r.dept_name || '-'}</td><td><span class="badge">${r.status}</span></td><td>${r.notes || ''}</td></tr>
-      `).join('');
-    }
+@app.route("/api/logout", methods=["POST"])
+def logout():
+    session.pop("user", None)
+    return jsonify({"message": "Logged out."})
 
-    document.getElementById('loginForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const res = await fetch('/api/login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: document.getElementById('l_user').value, password: document.getElementById('l_pass').value })
-      });
-      const out = await res.json();
-      if (!res.ok) return notify(out.error, true);
-      notify(out.message);
-      initApp(out.user);
-    });
 
-    document.getElementById('registerForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const res = await fetch('/api/register', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          full_name: document.getElementById('r_name').value,
-          username: document.getElementById('r_user').value,
-          password: document.getElementById('r_pass').value
+@app.route("/api/dashboard", methods=["GET"])
+def get_dashboard():
+    err = require_db() or require_login()
+    if err:
+        return err
+    try:
+        supabase.rpc("refresh_green_score", {}).execute()
+        leaderboard = supabase.table("mv_department_green_score").select("*").execute().data
+        assets = supabase.table("assets").select("asset_id").execute().data
+        pending = supabase.table("eco_requests").select("request_id").eq("approval_status", "PENDING").execute().data
+
+        total_co2 = round(sum(float(r.get("total_co2_saved_kg") or 0) for r in leaderboard), 2)
+        total_ewaste = round(sum(float(r.get("total_ewaste_diverted_kg") or 0) for r in leaderboard), 2)
+
+        return jsonify({
+            "total_assets": len(assets),
+            "total_co2_saved_kg": total_co2,
+            "total_ewaste_diverted_kg": total_ewaste,
+            "trees_equivalent": round(total_co2 / 21.77, 1),
+            "pending_requests": len(pending),
+            "leaderboard": leaderboard,
         })
-      });
-      const out = await res.json();
-      if (!res.ok) return notify(out.error, true);
-      notify(out.message);
-      e.target.reset();
-      toggleAuth('login');
-    });
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-    document.getElementById('requestForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const res = await fetch('/api/requests', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          asset_id: document.getElementById('req_asset').value,
-          requested_action: document.getElementById('req_action').value,
-          reason: document.getElementById('req_reason').value
-        })
-      });
-      const out = await res.json();
-      if (!res.ok) return notify(out.error, true);
-      notify(out.message);
-      e.target.reset();
-      loadRequests();
-      loadDashboard();
-    });
 
-    document.getElementById('assetForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const res = await fetch('/api/assets', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          asset_tag: document.getElementById('a_tag').value,
-          asset_name: document.getElementById('a_name').value,
-          category: document.getElementById('a_cat').value,
-          weight_kg: document.getElementById('a_weight').value,
-          embodied_carbon_kg: document.getElementById('a_carbon').value,
-          dept_id: document.getElementById('a_dept').value
-        })
-      });
-      const out = await res.json();
-      if (!res.ok) return notify(out.error, true);
-      notify(out.message);
-      e.target.reset();
-      loadAssetsAndDepts();
-      loadDashboard();
-    });
+@app.route("/api/departments", methods=["GET"])
+def get_departments():
+    err = require_db() or require_login()
+    if err:
+        return err
+    res = supabase.table("departments").select("*").order("dept_name").execute()
+    return jsonify(res.data)
 
-    document.getElementById('lifecycleForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const res = await fetch('/api/lifecycle', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          asset_id: document.getElementById('l_asset').value,
-          status: document.getElementById('l_status').value,
-          valid_from: document.getElementById('l_date').value,
-          notes: document.getElementById('l_notes').value
-        })
-      });
-      const out = await res.json();
-      if (!res.ok) return notify(out.error, true);
-      notify(out.message);
-      loadDashboard();
-    });
 
-    async function logout() {
-      await fetch('/api/logout', { method: 'POST' });
-      location.reload();
-    }
+@app.route("/api/assets", methods=["GET"])
+def list_assets():
+    err = require_db() or require_login()
+    if err:
+        return err
+    res = supabase.table("assets").select("*, departments(dept_name)").order("asset_id", desc=True).execute()
+    return jsonify(res.data)
 
-    // Auto-check session on page load
-    fetch('/api/me').then(r => r.json()).then(d => { if (d.user) initApp(d.user); });
-  </script>
-</body>
-</html>
+
+@app.route("/api/requests", methods=["GET"])
+def list_requests():
+    err = require_db() or require_login()
+    if err:
+        return err
+    q = supabase.table("eco_requests").select("*, assets(asset_tag, asset_name)").order("request_id", desc=True)
+    if session["user"]["role"] != "admin":
+        q = q.eq("submitted_by", session["user"]["username"])
+    return jsonify(q.execute().data)
+
+
+@app.route("/api/requests", methods=["POST"])
+def submit_request():
+    err = require_db() or require_login()
+    if err:
+        return err
+    data = request.get_json() or {}
+    try:
+        supabase.table("eco_requests").insert({
+            "asset_id": int(data["asset_id"]),
+            "submitted_by": session["user"]["username"],
+            "requested_action": data["requested_action"],
+            "reason": data["reason"].strip(),
+            "approval_status": "PENDING",
+        }).execute()
+        return jsonify({"message": "Report submitted! Waiting for Admin approval."}), 201
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/admin/requests/<int:req_id>/<decision>", methods=["POST"])
+def decide_request(req_id, decision):
+    err = require_db() or require_admin()
+    if err:
+        return err
+    if decision not in ("APPROVED", "REJECTED"):
+        return jsonify({"error": "Invalid decision."}), 400
+    try:
+        req_row = supabase.table("eco_requests").select("*").eq("request_id", req_id).execute().data[0]
+        supabase.table("eco_requests").update({"approval_status": decision}).eq("request_id", req_id).execute()
+
+        if decision == "APPROVED":
+            close_and_insert_lifecycle(
+                asset_id=req_row["asset_id"],
+                status=req_row["requested_action"],
+                notes=f"Approved user report by {req_row['submitted_by']}: {req_row['reason']}",
+            )
+            return jsonify({"message": "Request APPROVED & Carbon Trigger fired!"})
+        return jsonify({"message": "Request REJECTED."})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/assets", methods=["POST"])
+def create_asset():
+    err = require_db() or require_admin()
+    if err:
+        return err
+    data = request.get_json() or {}
+    try:
+        res = supabase.table("assets").insert({
+            "asset_tag": data["asset_tag"].strip().upper(),
+            "asset_name": data["asset_name"].strip(),
+            "category": data["category"].strip(),
+            "weight_kg": float(data["weight_kg"]),
+            "embodied_carbon_kg": float(data["embodied_carbon_kg"]),
+            "dept_id": int(data["dept_id"]),
+        }).execute()
+        new_asset = res.data[0]
+        close_and_insert_lifecycle(new_asset["asset_id"], "IN_USE", "Registered by Admin")
+        return jsonify({"message": "Asset registered successfully."}), 201
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/lifecycle", methods=["POST"])
+def log_lifecycle_event():
+    err = require_db() or require_admin()
+    if err:
+        return err
+    data = request.get_json() or {}
+    try:
+        close_and_insert_lifecycle(
+            asset_id=int(data["asset_id"]),
+            status=data["status"],
+            notes=data.get("notes", "").strip() or f"Admin updated to {data['status']}",
+            start_date=data.get("valid_from"),
+        )
+        return jsonify({"message": f"Lifecycle updated to {data['status']}. Carbon trigger fired!"}), 201
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.route("/api/time-travel", methods=["GET"])
+def time_travel():
+    err = require_db() or require_admin()
+    if err:
+        return err
+    date_str = request.args.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    try:
+        res = supabase.rpc("get_assets_as_of", {"target_ts": f"{date_str}T12:00:00+05:30"}).execute()
+        return jsonify({"date": date_str, "records": res.data})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
