@@ -1,318 +1,258 @@
-import os
-from datetime import datetime, timezone, timedelta
-from flask import Flask, render_template, request, jsonify, session
-from werkzeug.security import generate_password_hash, check_password_hash
+import datetime
+import pandas as pd
+import streamlit as st
 from supabase import create_client, Client
-from dotenv import load_dotenv
 
-load_dotenv()
+# ==========================================
+# PAGE CONFIG & ECO STYLING
+# ==========================================
+st.set_page_config(
+    page_title="BioLedger | Sustainable Asset DBMS",
+    page_icon="🌿",
+    layout="wide",
+)
 
-app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "bioledger-eco-secret-key-2026")
+st.markdown(
+    """
+    <style>
+    .eco-header {
+        background: linear-gradient(90deg, #1B5E20, #43A047);
+        padding: 1.2rem 1.5rem;
+        border-radius: 12px;
+        color: white;
+        margin-bottom: 1.2rem;
+    }
+    .eco-header h1 { color: white; margin: 0; font-size: 1.8rem; }
+    .eco-header p { color: #E8F5E9; margin: 0.25rem 0 0 0; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+# ==========================================
+# DATABASE CONFIG (Match your Supabase names)
+# ==========================================
+EVENTS_TABLE = "asset_lifecycle_events"
+GREEN_SCORE_VIEW = "green_score_summary"
+TIME_TRAVEL_RPC = "get_asset_state_at"
 
-supabase: Client | None = None
-if SUPABASE_URL and SUPABASE_KEY:
-    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-
-
-def seed_default_users():
-    if supabase is None:
-        return
+# ==========================================
+# SUPABASE CONNECTION
+# ==========================================
+@st.cache_resource
+def get_supabase() -> Client | None:
     try:
-        existing = supabase.table("app_users").select("username").execute().data
-        usernames = {u["username"] for u in existing}
-        if "admin" not in usernames:
-            supabase.table("app_users").insert({
-                "full_name": "Sustainability Admin",
-                "username": "admin",
-                "password_hash": generate_password_hash("admin123"),
-                "role": "admin",
-            }).execute()
-        if "student" not in usernames:
-            supabase.table("app_users").insert({
-                "full_name": "Campus User",
-                "username": "student",
-                "password_hash": generate_password_hash("student123"),
-                "role": "user",
-            }).execute()
+        url = st.secrets["SUPABASE_URL"]
+        key = st.secrets["SUPABASE_KEY"]
+        return create_client(url, key)
     except Exception:
-        pass
+        return None
 
 
-seed_default_users()
+supabase = get_supabase()
+
+# ==========================================
+# SESSION STATE (AUTH)
+# ==========================================
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+    st.session_state.role = None
+    st.session_state.username = ""
+
+# Demo credentials (update or move to st.secrets if needed)
+ADMIN_PASS = st.secrets.get("ADMIN_PASSWORD", "admin123")
+USER_PASS = st.secrets.get("USER_PASSWORD", "student123")
 
 
-def require_db():
-    if supabase is None:
-        return jsonify({"error": "Supabase credentials missing in Render Environment Variables."}), 500
-    return None
-
-
-def require_login():
-    if "user" not in session:
-        return jsonify({"error": "Please log in first."}), 401
-    return None
-
-
-def require_admin():
-    if "user" not in session or session["user"].get("role") != "admin":
-        return jsonify({"error": "Admin privileges required."}), 403
-    return None
-
-
-def close_and_insert_lifecycle(asset_id: int, status: str, notes: str, start_date: str | None = None):
-    now_utc = datetime.now(timezone.utc)
-    today_str = now_utc.strftime("%Y-%m-%d")
-
-    if not start_date or start_date == today_str:
-        new_start_dt = now_utc
-    else:
-        new_start_dt = datetime.fromisoformat(f"{start_date}T00:00:00+05:30").astimezone(timezone.utc)
-
-    existing = (
-        supabase.table("asset_lifecycle_temporal")
-        .select("event_id, valid_period")
-        .eq("asset_id", asset_id)
-        .execute()
-        .data
+def login_screen():
+    st.markdown(
+        """
+        <div class="eco-header">
+            <h1>🌿 BioLedger</h1>
+            <p>Bitemporal Sustainable Asset & E-Waste Management System</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    for row in existing:
-        vp = row.get("valid_period", "")
-        if vp.endswith(",)") or vp.endswith(",infinity)"):
-            lower_str = vp.split(",")[0].lstrip("[").strip('"')
-            lower_dt = datetime.fromisoformat(lower_str.replace(" ", "T"))
-            if new_start_dt <= lower_dt:
-                new_start_dt = lower_dt + timedelta(seconds=1)
-            supabase.table("asset_lifecycle_temporal").update({
-                "valid_period": f"[{lower_dt.isoformat()},{new_start_dt.isoformat()})"
-            }).eq("event_id", row["event_id"]).execute()
 
-    supabase.table("asset_lifecycle_temporal").insert({
-        "asset_id": asset_id,
-        "status": status,
-        "valid_period": f"[{new_start_dt.isoformat()},infinity)",
-        "notes": notes,
-        "recorded_by": session["user"]["username"],
-    }).execute()
-    supabase.rpc("refresh_green_score", {}).execute()
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        st.subheader("Sign In")
+        role = st.selectbox("Select Role", ["User (Student)", "Admin"])
+        name = st.text_input("Full Name", placeholder="e.g., Mohammadi Khanum")
+        password = st.text_input("Password", type="password")
 
-
-@app.route("/")
-def index():
-    return render_template("index.html", db_connected=(supabase is not None))
-
-
-@app.route("/api/me", methods=["GET"])
-def me():
-    return jsonify({"user": session.get("user")})
+        if st.button("Login", use_container_width=True, type="primary"):
+            if not name.strip():
+                st.error("Please enter your name.")
+            elif role == "Admin" and password == ADMIN_PASS:
+                st.session_state.logged_in = True
+                st.session_state.role = "Admin"
+                st.session_state.username = name.strip()
+                st.rerun()
+            elif role == "User (Student)" and password == USER_PASS:
+                st.session_state.logged_in = True
+                st.session_state.role = "User"
+                st.session_state.username = name.strip()
+                st.rerun()
+            else:
+                st.error("Invalid password.")
 
 
-@app.route("/api/register", methods=["POST"])
-def register():
-    err = require_db()
-    if err:
-        return err
-    data = request.get_json() or {}
-    full_name = data.get("full_name", "").strip()
-    username = data.get("username", "").strip().lower()
-    password = data.get("password", "").strip()
-    if not full_name or not username or len(password) < 4:
-        return jsonify({"error": "Provide full name, username, and a password (min 4 chars)."}), 400
-    try:
-        supabase.table("app_users").insert({
-            "full_name": full_name,
-            "username": username,
-            "password_hash": generate_password_hash(password),
-            "role": "user",
-        }).execute()
-        return jsonify({"message": "Account created! You can now log in."}), 201
-    except Exception:
-        return jsonify({"error": "Username already taken."}), 400
+# ==========================================
+# MAIN APP
+# ==========================================
+def main_app():
+    # Sidebar
+    with st.sidebar:
+        st.markdown(f"### 🌿 BioLedger")
+        st.write(f"**User:** {st.session_state.username}")
+        st.write(f"**Role:** `{st.session_state.role}`")
+        st.divider()
 
+        if supabase is None:
+            st.error("Supabase secrets not configured.")
+        else:
+            st.success("Connected to Supabase")
 
-@app.route("/api/login", methods=["POST"])
-def login():
-    err = require_db()
-    if err:
-        return err
-    seed_default_users()
-    data = request.get_json() or {}
-    username = data.get("username", "").strip().lower()
-    password = data.get("password", "").strip()
-    try:
-        res = supabase.table("app_users").select("*").eq("username", username).execute()
-        if not res.data or not check_password_hash(res.data[0]["password_hash"], password):
-            return jsonify({"error": "Invalid username or password."}), 401
-        user = res.data[0]
-        session["user"] = {
-            "username": user["username"],
-            "full_name": user["full_name"],
-            "role": user["role"],
-        }
-        return jsonify({"message": f"Welcome, {user['full_name']}!", "user": session["user"]})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        if st.button("Logout", use_container_width=True):
+            st.session_state.logged_in = False
+            st.session_state.role = None
+            st.session_state.username = ""
+            st.rerun()
 
+    st.markdown(
+        """
+        <div class="eco-header">
+            <h1>🌿 BioLedger Dashboard</h1>
+            <p>Track asset lifecycles, carbon footprint, green scores, and bitemporal audit history</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-@app.route("/api/logout", methods=["POST"])
-def logout():
-    session.pop("user", None)
-    return jsonify({"message": "Logged out."})
-
-
-@app.route("/api/dashboard", methods=["GET"])
-def get_dashboard():
-    err = require_db() or require_login()
-    if err:
-        return err
-    try:
-        supabase.rpc("refresh_green_score", {}).execute()
-        leaderboard = supabase.table("mv_department_green_score").select("*").execute().data
-        assets = supabase.table("assets").select("asset_id").execute().data
-        pending = supabase.table("eco_requests").select("request_id").eq("approval_status", "PENDING").execute().data
-
-        total_co2 = round(sum(float(r.get("total_co2_saved_kg") or 0) for r in leaderboard), 2)
-        total_ewaste = round(sum(float(r.get("total_ewaste_diverted_kg") or 0) for r in leaderboard), 2)
-
-        return jsonify({
-            "total_assets": len(assets),
-            "total_co2_saved_kg": total_co2,
-            "total_ewaste_diverted_kg": total_ewaste,
-            "trees_equivalent": round(total_co2 / 21.77, 1),
-            "pending_requests": len(pending),
-            "leaderboard": leaderboard,
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/departments", methods=["GET"])
-def get_departments():
-    err = require_db() or require_login()
-    if err:
-        return err
-    res = supabase.table("departments").select("*").order("dept_name").execute()
-    return jsonify(res.data)
-
-
-@app.route("/api/assets", methods=["GET"])
-def list_assets():
-    err = require_db() or require_login()
-    if err:
-        return err
-    res = supabase.table("assets").select("*, departments(dept_name)").order("asset_id", desc=True).execute()
-    return jsonify(res.data)
-
-
-@app.route("/api/requests", methods=["GET"])
-def list_requests():
-    err = require_db() or require_login()
-    if err:
-        return err
-    q = supabase.table("eco_requests").select("*, assets(asset_tag, asset_name)").order("request_id", desc=True)
-    if session["user"]["role"] != "admin":
-        q = q.eq("submitted_by", session["user"]["username"])
-    return jsonify(q.execute().data)
-
-
-@app.route("/api/requests", methods=["POST"])
-def submit_request():
-    err = require_db() or require_login()
-    if err:
-        return err
-    data = request.get_json() or {}
-    try:
-        supabase.table("eco_requests").insert({
-            "asset_id": int(data["asset_id"]),
-            "submitted_by": session["user"]["username"],
-            "requested_action": data["requested_action"],
-            "reason": data["reason"].strip(),
-            "approval_status": "PENDING",
-        }).execute()
-        return jsonify({"message": "Report submitted! Waiting for Admin approval."}), 201
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
-
-
-@app.route("/api/admin/requests/<int:req_id>/<decision>", methods=["POST"])
-def decide_request(req_id, decision):
-    err = require_db() or require_admin()
-    if err:
-        return err
-    if decision not in ("APPROVED", "REJECTED"):
-        return jsonify({"error": "Invalid decision."}), 400
-    try:
-        req_row = supabase.table("eco_requests").select("*").eq("request_id", req_id).execute().data[0]
-        supabase.table("eco_requests").update({"approval_status": decision}).eq("request_id", req_id).execute()
-
-        if decision == "APPROVED":
-            close_and_insert_lifecycle(
-                asset_id=req_row["asset_id"],
-                status=req_row["requested_action"],
-                notes=f"Approved user report by {req_row['submitted_by']}: {req_row['reason']}",
-            )
-            return jsonify({"message": "Request APPROVED & Carbon Trigger fired!"})
-        return jsonify({"message": "Request REJECTED."})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
-
-
-@app.route("/api/assets", methods=["POST"])
-def create_asset():
-    err = require_db() or require_admin()
-    if err:
-        return err
-    data = request.get_json() or {}
-    try:
-        res = supabase.table("assets").insert({
-            "asset_tag": data["asset_tag"].strip().upper(),
-            "asset_name": data["asset_name"].strip(),
-            "category": data["category"].strip(),
-            "weight_kg": float(data["weight_kg"]),
-            "embodied_carbon_kg": float(data["embodied_carbon_kg"]),
-            "dept_id": int(data["dept_id"]),
-        }).execute()
-        new_asset = res.data[0]
-        close_and_insert_lifecycle(new_asset["asset_id"], "IN_USE", "Registered by Admin")
-        return jsonify({"message": "Asset registered successfully."}), 201
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
-
-
-@app.route("/api/lifecycle", methods=["POST"])
-def log_lifecycle_event():
-    err = require_db() or require_admin()
-    if err:
-        return err
-    data = request.get_json() or {}
-    try:
-        close_and_insert_lifecycle(
-            asset_id=int(data["asset_id"]),
-            status=data["status"],
-            notes=data.get("notes", "").strip() or f"Admin updated to {data['status']}",
-            start_date=data.get("valid_from"),
+    if supabase is None:
+        st.warning(
+            "Add `SUPABASE_URL` and `SUPABASE_KEY` in Streamlit Cloud **Settings → Secrets** to connect your database."
         )
-        return jsonify({"message": f"Lifecycle updated to {data['status']}. Carbon trigger fired!"}), 201
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+        return
+
+    tabs = ["📊 Green Score & Overview", "➕ Log Lifecycle Event", "⏳ Time-Travel Audit"]
+    if st.session_state.role == "Admin":
+        tabs.append("🛠️ Admin Controls")
+
+    selected_tabs = st.tabs(tabs)
+
+    # ------------------------------------------
+    # TAB 1: GREEN SCORE & OVERVIEW
+    # ------------------------------------------
+    with selected_tabs[0]:
+        st.subheader("Sustainability & Green-Score Metrics")
+        try:
+            res = supabase.table(GREEN_SCORE_VIEW).select("*").execute()
+            df_scores = pd.DataFrame(res.data)
+            if not df_scores.empty:
+                st.dataframe(df_scores, use_container_width=True)
+            else:
+                st.info("No green-score records found yet.")
+        except Exception as e:
+            st.warning(f"Could not read `{GREEN_SCORE_VIEW}`: {e}")
+
+        st.subheader("Recent Lifecycle Events")
+        try:
+            ev = supabase.table(EVENTS_TABLE).select("*").order("id", desc=True).limit(20).execute()
+            df_ev = pd.DataFrame(ev.data)
+            if not df_ev.empty:
+                st.dataframe(df_ev, use_container_width=True)
+            else:
+                st.info("No lifecycle events recorded yet.")
+        except Exception as e:
+            st.warning(f"Could not read `{EVENTS_TABLE}`: {e}")
+
+    # ------------------------------------------
+    # TAB 2: LOG LIFECYCLE EVENT
+    # ------------------------------------------
+    with selected_tabs[1]:
+        st.subheader("Log Asset Lifecycle Event")
+        with st.form("event_form", clear_on_submit=True):
+            col1, col2 = st.columns(2)
+            with col1:
+                asset_id = st.text_input("Asset ID", placeholder="e.g., LAB-PC-01")
+                asset_name = st.text_input("Asset Name", placeholder="e.g., Dell OptiPlex 7090")
+                stage = st.selectbox(
+                    "Lifecycle Stage",
+                    ["procured", "in_use", "repaired", "recycled", "disposed"],
+                )
+            with col2:
+                carbon_kg = st.number_input("Carbon Impact (kg CO₂e)", min_value=0.0, step=0.5)
+                ewaste_kg = st.number_input("E-Waste Weight (kg)", min_value=0.0, step=0.1)
+                valid_from = st.date_input("Valid From Date", value=datetime.date.today())
+
+            notes = st.text_area("Audit Notes", placeholder="Optional notes on maintenance or disposal...")
+            submitted = st.form_submit_button("Save Event", type="primary")
+
+            if submitted:
+                if not asset_id.strip():
+                    st.error("Asset ID is required.")
+                else:
+                    payload = {
+                        "asset_id": asset_id.strip(),
+                        "asset_name": asset_name.strip(),
+                        "stage": stage,
+                        "carbon_kg": carbon_kg,
+                        "ewaste_kg": ewaste_kg,
+                        "valid_from": valid_from.isoformat(),
+                        "recorded_by": st.session_state.username,
+                        "notes": notes.strip(),
+                    }
+                    try:
+                        supabase.table(EVENTS_TABLE).insert(payload).execute()
+                        st.success(f"Event logged for **{asset_id}**!")
+                    except Exception as e:
+                        st.error(f"Insert failed (check column names in Supabase): {e}")
+
+    # ------------------------------------------
+    # TAB 3: TIME-TRAVEL AUDIT
+    # ------------------------------------------
+    with selected_tabs[2]:
+        st.subheader("Bitemporal Time-Travel Audit")
+        col1, col2 = st.columns(2)
+        with col1:
+            query_date = st.date_input("As-Of Date", value=datetime.date.today())
+        with col2:
+            query_time = st.time_input("As-Of Time", value=datetime.time(23, 59))
+
+        if st.button("Run Time-Travel Query", type="primary"):
+            as_of_ts = datetime.datetime.combine(query_date, query_time).isoformat()
+            try:
+                res = supabase.rpc(TIME_TRAVEL_RPC, {"as_of_timestamp": as_of_ts}).execute()
+                df_tt = pd.DataFrame(res.data)
+                if not df_tt.empty:
+                    st.success(f"Showing asset states as of `{as_of_ts}`")
+                    st.dataframe(df_tt, use_container_width=True)
+                else:
+                    st.info(f"No asset states found as of `{as_of_ts}`.")
+            except Exception as e:
+                st.error(f"Time-travel RPC `{TIME_TRAVEL_RPC}` failed: {e}")
+
+    # ------------------------------------------
+    # TAB 4: ADMIN CONTROLS
+    # ------------------------------------------
+    if st.session_state.role == "Admin":
+        with selected_tabs[3]:
+            st.subheader("Admin Database Controls")
+            if st.button("Refresh Materialized Green-Score View"):
+                try:
+                    supabase.rpc("refresh_green_score_view").execute()
+                    st.success("Materialized view refreshed!")
+                except Exception as e:
+                    st.warning(f"RPC call failed: {e}")
 
 
-@app.route("/api/time-travel", methods=["GET"])
-def time_travel():
-    err = require_db() or require_admin()
-    if err:
-        return err
-    date_str = request.args.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-    try:
-        res = supabase.rpc("get_assets_as_of", {"target_ts": f"{date_str}T12:00:00+05:30"}).execute()
-        return jsonify({"date": date_str, "records": res.data})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=False)
+# ==========================================
+# ENTRY POINT
+# ==========================================
+if st.session_state.logged_in:
+    main_app()
+else:
+    login_screen()
