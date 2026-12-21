@@ -191,7 +191,6 @@ if "logged_in" not in st.session_state:
     st.session_state.username = ""
 
 ADMIN_PASS = st.secrets.get("ADMIN_PASSWORD", "admin123")
-USER_PASS = st.secrets.get("USER_PASSWORD", "student123")
 
 
 def login_screen():
@@ -212,23 +211,26 @@ def login_screen():
         st.subheader("Sign In to BioLedger")
         role = st.selectbox("Select Role", ["User (Student)", "Admin"])
         name = st.text_input("Full Name", placeholder="e.g., Mohammadi Khanum")
-        password = st.text_input("Password", type="password", placeholder="Enter role password")
+
+        password = ""
+        if role == "Admin":
+            password = st.text_input("Admin Password", type="password", placeholder="Enter admin password")
 
         if st.button("Sign In →", use_container_width=True, type="primary"):
             if not name.strip():
                 st.error("Please enter your full name.")
+            elif role == "User (Student)":
+                st.session_state.logged_in = True
+                st.session_state.role = "User"
+                st.session_state.username = name.strip()
+                st.rerun()
             elif role == "Admin" and password == ADMIN_PASS:
                 st.session_state.logged_in = True
                 st.session_state.role = "Admin"
                 st.session_state.username = name.strip()
                 st.rerun()
-            elif role == "User (Student)" and password == USER_PASS:
-                st.session_state.logged_in = True
-                st.session_state.role = "User"
-                st.session_state.username = name.strip()
-                st.rerun()
             else:
-                st.error("Invalid password for the selected role.")
+                st.error("Invalid admin password.")
         st.markdown("</div>", unsafe_allow_html=True)
 
 
@@ -599,4 +601,3 @@ if st.session_state.logged_in:
     main_app()
 else:
     login_screen()
-    
